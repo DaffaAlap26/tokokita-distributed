@@ -1,0 +1,7 @@
+{
+  "name": "tokokita-laporan",
+  "private": true,
+  "description": "Generator laporan .docx dari hasil benchmark dan screenshot",
+  "scripts": { "build": "python3 make_charts.py && node build-report.js" },
+  "dependencies": { "docx": "^9.5.0" }
+}

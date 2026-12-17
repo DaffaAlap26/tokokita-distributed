@@ -1,0 +1,81 @@
+UJI KEGAGALAN NODE - Thu Dec 17 18:53:21 WIB 2026
+Pemetaan: customer 7 -> shard2, customer 8 -> shard3, customer 9 -> shard1 (id mod 3)
+
+########## KONDISI NORMAL ##########
+--- GET /health 
+{"ok":true,"shardCount":3,"shards":[{"shard":"shard1","up":true,"ms":0},{"shard":"shard2","up":true,"ms":0},{"shard":"shard3","up":true,"ms":0}]}
+[HTTP 200 | 0.002625s]
+--- GET /customers/7 
+{"shard":"shard2","customer":{"id":"7","name":"Joko Saputra","email":"user7@tokokita.id","city":"Bandung","balance":"816500.00"}}
+[HTTP 200 | 0.003810s]
+
+########## MATIKAN SHARD2: docker stop tk-shard2 ##########
+--- GET /health 
+{"ok":false,"shardCount":3,"shards":[{"shard":"shard1","up":true,"ms":1},{"shard":"shard2","up":false,"error":"getaddrinfo ENOTFOUND shard2"},{"shard":"shard3","up":true,"ms":0}]}
+[HTTP 207 | 0.024923s]
+
+# 1. Single-shard ke shard yang mati (CP: tolak, bukan data salah)
+--- GET /customers/7 
+{"error":"shard2 tidak tersedia: getaddrinfo ENOTFOUND shard2","shard":"shard2"}
+[HTTP 503 | 0.020824s]
+# 2. Single-shard ke shard yang hidup (tidak terpengaruh)
+--- GET /customers/8 
+{"shard":"shard3","customer":{"id":"8","name":"Rizky Firmansyah","email":"user8@tokokita.id","city":"Sukabumi","balance":"276000.00"}}
+[HTTP 200 | 0.002499s]
+# 3. Scatter-gather mode default (AP: hasil parsial + penanda)
+--- GET /customers?limit=5 
+{"count":5,"nextAfter":"8","partial":true,"failedShards":["shard2"],"data":[{"id":"2","name":"Oki Gunawan","city":"Depok","balance":"819000.00","shard":"shard3"},{"id":"3","name":"Budi Rahmawati","city":"Bekasi","balance":"278500.00","shard":"shard1"},{"id":"5","name":"Putri Wijaya","city":"Bogor","balance":"997500.00","shard":"shard3"},{"id":"6","name":"Citra Hidayat","city":"Jakarta","balance":"
+[HTTP 200 | 0.021606s]
+# 4. Scatter-gather mode strict (CP: tolak)
+--- GET /customers?limit=5&consistency=strict 
+{"error":"scatter-gather strict gagal: shard2 down","failedShards":[{"shard":"shard2","error":"getaddrinfo ENOTFOUND shard2"}]}
+[HTTP 503 | 0.020491s]
+# 5. Tabel replikasi (failover ke replika lain)
+--- GET /products
+"servedBy":"shard1","failovers":0
+[HTTP 200 | 0.002711s]
+--- GET /products
+"servedBy":"shard3","failovers":1
+[HTTP 200 | 0.021268s]
+--- GET /products
+"servedBy":"shard3","failovers":0
+[HTTP 200 | 0.002257s]
+# 6. Agregasi lintas shard default (parsial) dan strict
+--- GET /stats/summary 
+{"partial":true,"failedShards":["shard2"],"global":{"customers":6666,"balance_sum":3666913500,"orders":19998,"revenue":4176826500,"avg_balance":550092.03,"avg_order_value":208862.21},"perShard":[{"shard":"shard1","customers":"3333","balance_sum":"1832713500.00","orders":"9999","revenue":"2087115500.00"},{"shard":"shard3","customers":"3333","balance_sum":"1834200000.00","orders":"9999","revenue":"2
+[HTTP 200 | 0.020080s]
+--- GET /stats/summary?consistency=strict 
+{"error":"scatter-gather strict gagal: shard2 down","failedShards":[{"shard":"shard2","error":"getaddrinfo ENOTFOUND shard2"}]}
+[HTTP 503 | 0.020204s]
+# 7. 2PC melibatkan shard mati -> ABORT
+--- POST /transfer {"from":7,"to":8,"amount":1000}
+{"error":"getaddrinfo ENOTFOUND shard2","gid":"tk_tr_259286856447823872","status":"ABORTED","timeline":["BEGIN di shard2, shard3","ABORT: getaddrinfo ENOTFOUND shard2"]}
+[HTTP 503 | 0.037746s]
+# 8. 2PC antar shard yang hidup tetap jalan
+--- POST /transfer {"from":8,"to":9,"amount":1000}
+{"transferId":"259286856594624512","mode":"2PC","gid":"tk_tr_259286856594624512","status":"COMMITTED","timeline":["BEGIN di shard1, shard3","PREPARED shard1 (kredit 9)","PREPARED shard3 (debit 8)","KEPUTUSAN: COMMIT (tercatat di log koordinator)","COMMIT PREPARED shard1","COMMIT PREPARED shard3"]}
+[HTTP 200 | 0.018992s]
+# 9. Saga: stok produk 4 ada di shard2 -> gagal tanpa efek
+--- POST /checkout {"customerId":8,"productId":4,"qty":1}
+{"error":"getaddrinfo ENOTFOUND shard2","sagaId":"259286856699482112","status":"FAILED_NO_EFFECT","timeline":["GAGAL: getaddrinfo ENOTFOUND shard2"]}
+[HTTP 503 | 0.023899s]
+# 10. Saga antar shard hidup (customer 8 @shard3, produk 6 @shard1)
+--- POST /checkout {"customerId":8,"productId":6,"qty":1}
+{"sagaId":"259286856917585920","orderId":"259286856917585921","status":"COMPLETED","total":"142000.00","timeline":["T1 reserve stok @ shard1 OK","T2 bayar + buat order @ shard3 OK","T3 konfirmasi stok @ shard1 OK"]}
+[HTTP 201 | 0.043369s]
+# 11. Tulis produk (write-all ke semua replika) -> ABORT
+--- POST /products {"id":999,"name":"Produk Uji","category":"Buku","price":1000}
+{"error":"getaddrinfo ENOTFOUND shard2","gid":"tk_prod_259286857022443520","status":"ABORTED","timeline":["BEGIN di shard1, shard2, shard3","PREPARED shard1 (insert produk + stok)","ABORT: getaddrinfo ENOTFOUND shard2","ROLLBACK shard1"]}
+[HTTP 503 | 0.029808s]
+
+########## NYALAKAN SHARD2: docker start tk-shard2 ##########
+(menunggu shard2 siap menerima koneksi...)
+--- GET /health 
+{"ok":true,"shardCount":3,"shards":[{"shard":"shard1","up":true,"ms":0},{"shard":"shard2","up":true,"ms":0},{"shard":"shard3","up":true,"ms":0}]}
+[HTTP 200 | 0.001868s]
+--- GET /customers/7 
+{"shard":"shard2","customer":{"id":"7","name":"Joko Saputra","email":"user7@tokokita.id","city":"Bandung","balance":"816500.00"}}
+[HTTP 200 | 0.003849s]
+--- GET /products/replica-check 
+{"consistent":true,"partial":false,"replicas":[{"shard":"shard1","n":100,"checksum":"d4645fe41c8c7f975826a0076c562ef5"},{"shard":"shard2","n":100,"checksum":"d4645fe41c8c7f975826a0076c562ef5"},{"shard":"shard3","n":100,"checksum":"d4645fe41c8c7f975826a0076c562ef5"}],"failedShards":[]}
+[HTTP 200 | 0.005502s]

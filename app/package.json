@@ -1,0 +1,15 @@
+{
+  "name": "tokokita-app",
+  "version": "1.0.0",
+  "description": "Router shard TokoKita",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "seed": "node src/seed.js --force"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "express": "^4.22.3",
+    "pg": "^8.23.1"
+  }
+}

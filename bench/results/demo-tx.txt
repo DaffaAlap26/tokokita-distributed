@@ -1,0 +1,80 @@
+DEMO TRANSAKSI LINTAS SHARD - Thu Dec 17 18:54:41 WIB 2026
+(data di-reset ke kondisi awal)
+
+===== 2PC: transfer saldo customer 7 (shard2) -> customer 8 (shard3) =====
+    saldo customer 7 (shard2) = 816500.00
+    saldo customer 8 (shard3) = 276000.00
+[A] normal
+--- POST /transfer  {"from":7,"to":8,"amount":50000}
+{"transferId":"259287184454979584","mode":"2PC","gid":"tk_tr_259287184454979584","status":"COMMITTED","timeline":["BEGIN di shard2, shard3","PREPARED shard2 (debit 7)","PREPARED shard3 (kredit 8)","KEPUTUSAN: COMMIT (tercatat di log koordinator)","COMMIT PREPARED shard2","COMMIT PREPARED shard3"]}
+[HTTP 200]
+    saldo customer 7 (shard2) = 766500.00
+    saldo customer 8 (shard3) = 326000.00
+[B] saldo tidak cukup (vote NO)
+--- POST /transfer  {"from":7,"to":8,"amount":999999999}
+{"error":"saldo customer 7 tidak cukup / tidak ditemukan","gid":"tk_tr_259287184710832128","status":"ABORTED","timeline":["BEGIN di shard2, shard3","ABORT: saldo customer 7 tidak cukup / tidak ditemukan","ROLLBACK shard2"]}
+[HTTP 409]
+    saldo customer 7 (shard2) = 766500.00
+    saldo customer 8 (shard3) = 326000.00
+[C] partisipan menolak saat PREPARE
+--- POST /transfer?fail=participant_abort  {"from":7,"to":8,"amount":1000}
+{"error":"shard3 vote NO (injeksi kegagalan)","gid":"tk_tr_259287184954101760","status":"ABORTED","timeline":["BEGIN di shard2, shard3","PREPARED shard2 (debit 7)","ABORT: shard3 vote NO (injeksi kegagalan)","ROLLBACK shard2","ROLLBACK shard3"]}
+[HTTP 500]
+    saldo customer 7 (shard2) = 766500.00
+    saldo customer 8 (shard3) = 326000.00
+[D] koordinator crash setelah PREPARE (presumed abort)
+--- POST /transfer?fail=crash_after_prepare  {"from":7,"to":8,"amount":1000}
+{"transferId":"259287185235120128","mode":"2PC","gid":"tk_tr_259287185235120128","status":"IN_DOUBT_WILL_ABORT","note":"transaksi menggantung di shard; recovery akan menyelesaikannya (lihat /admin/2pc)","timeline":["BEGIN di shard2, shard3","PREPARED shard2 (debit 7)","PREPARED shard3 (kredit 8)","simulasi crash koordinator pada titik: setelah PREPARE, sebelum keputusan"]}
+[HTTP 202]
+    transaksi menggantung (pg_prepared_xacts):
+      shard1: -
+      shard2: tk_tr_259287185235120128
+      shard3: tk_tr_259287185235120128
+[D2] transfer baru ke akun yang sama TERBLOKIR (lock dipegang transaksi in-doubt -> lock_timeout 2 dtk)
+--- POST /transfer  {"from":7,"to":8,"amount":500}
+{"error":"canceling statement due to lock timeout","gid":"tk_tr_259287185457418240","status":"ABORTED","timeline":["BEGIN di shard2, shard3","ABORT: canceling statement due to lock timeout","ROLLBACK shard2"]}
+[HTTP 503]
+    recovery (presumed abort):
+{"actions":[{"shard":"shard2","gid":"tk_tr_259287185235120128","action":"ROLLBACK PREPARED"},{"shard":"shard3","gid":"tk_tr_259287185235120128","action":"ROLLBACK PREPARED"}]}
+    saldo customer 7 (shard2) = 766500.00
+    saldo customer 8 (shard3) = 326000.00
+[E] koordinator crash setelah keputusan COMMIT
+--- POST /transfer?fail=crash_after_commit_decision  {"from":7,"to":8,"amount":2000}
+{"transferId":"259287194139627520","mode":"2PC","gid":"tk_tr_259287194139627520","status":"IN_DOUBT_WILL_COMMIT","note":"transaksi menggantung di shard; recovery akan menyelesaikannya (lihat /admin/2pc)","timeline":["BEGIN di shard2, shard3","PREPARED shard2 (debit 7)","PREPARED shard3 (kredit 8)","KEPUTUSAN: COMMIT (tercatat di log koordinator)","COMMIT PREPARED shard2","simulasi crash koordinator pada titik: setelah keputusan COMMIT, sebelum COMMIT PREPARED semua partisipan"]}
+[HTTP 202]
+    sebelum recovery (sementara tidak konsisten):
+    saldo customer 7 (shard2) = 764500.00
+    saldo customer 8 (shard3) = 326000.00
+    menjalankan recovery...
+{"actions":[{"shard":"shard3","gid":"tk_tr_259287194139627520","action":"COMMIT PREPARED"}]}
+    setelah recovery:
+    saldo customer 7 (shard2) = 764500.00
+    saldo customer 8 (shard3) = 328000.00
+
+===== SAGA: checkout customer 7 (shard2) membeli produk 5 (stok di shard3) =====
+    stok produk 5 (shard3) = 1000
+    saldo customer 7 (shard2) = 764500.00
+[F] normal
+--- POST /checkout  {"customerId":7,"productId":5,"qty":2}
+{"sagaId":"259287194789744640","orderId":"259287194789744641","status":"COMPLETED","total":"105000.00","timeline":["T1 reserve stok @ shard3 OK","T2 bayar + buat order @ shard2 OK","T3 konfirmasi stok @ shard3 OK"]}
+[HTTP 201]
+    stok produk 5 (shard3) = 998
+    saldo customer 7 (shard2) = 659500.00
+[G] gagal setelah reserve stok
+--- POST /checkout?fail=after_reserve  {"customerId":7,"productId":5,"qty":2}
+{"error":"injeksi kegagalan: layanan pembayaran tidak merespons","sagaId":"259287195062374400","status":"COMPENSATED","timeline":["T1 reserve stok @ shard3 OK","GAGAL: injeksi kegagalan: layanan pembayaran tidak merespons","kompensasi releaseStock OK"]}
+[HTTP 500]
+    stok produk 5 (shard3) = 998
+    saldo customer 7 (shard2) = 659500.00
+[H] gagal setelah pembayaran
+--- POST /checkout?fail=after_payment  {"customerId":7,"productId":5,"qty":2}
+{"error":"injeksi kegagalan: konfirmasi gudang gagal","sagaId":"259287195322421248","status":"COMPENSATED","timeline":["T1 reserve stok @ shard3 OK","T2 bayar + buat order @ shard2 OK","GAGAL: injeksi kegagalan: konfirmasi gudang gagal","kompensasi refundOrder OK","kompensasi releaseStock OK"]}
+[HTTP 500]
+    stok produk 5 (shard3) = 998
+    saldo customer 7 (shard2) = 659500.00
+[I] saldo tidak cukup
+--- POST /checkout  {"customerId":7,"productId":5,"qty":500}
+{"error":"saldo tidak mencukupi atau customer tidak ditemukan","sagaId":"259287195620216832","status":"COMPENSATED","timeline":["T1 reserve stok @ shard3 OK","GAGAL: saldo tidak mencukupi atau customer tidak ditemukan","kompensasi releaseStock OK"]}
+[HTTP 409]
+    stok produk 5 (shard3) = 998
+    saldo customer 7 (shard2) = 659500.00
