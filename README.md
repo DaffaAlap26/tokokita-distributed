@@ -83,7 +83,7 @@ Simpan proyek di dalam filesystem Linux (mis. `~/`), **bukan** di `/mnt/c/...`, 
 
 ```bash
 cd ~
-git clone <URL-REPO-ANDA> tokokita-distributed     # atau: unzip tokokita-distributed.zip
+git clone https://github.com/DaffaAlap26/tokokita-distributed tokokita-distributed     # atau: unzip tokokita-distributed.zip
 cd tokokita-distributed
 chmod +x scripts/*.sh
 ```
